@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../src/PortabyteException.php';
+require __DIR__ . '/../src/UploadProcessingException.php';
 require __DIR__ . '/../src/HttpClient.php';
 require __DIR__ . '/../src/Files.php';
 require __DIR__ . '/../src/Portabyte.php';
@@ -11,6 +12,7 @@ use Portabyte\HttpClient;
 use Portabyte\Files;
 use Portabyte\Portabyte;
 use Portabyte\PortabyteException;
+use Portabyte\UploadProcessingException;
 
 function check(bool $condition, string $message): void
 {
@@ -90,3 +92,51 @@ try {
 }
 
 echo "PHP file flow test passed.\n";
+
+$now = 0.0;
+$sleeps = [];
+$waiting = new Files(
+    new HttpClient('pbt_sk_live_test', 'http://127.0.0.1:8765'),
+    static function (float $seconds) use (&$now, &$sleeps): void {
+        $sleeps[] = $seconds;
+        $now += $seconds;
+    },
+    static function () use (&$now): float {
+        return $now;
+    },
+);
+$busy = 'busy-' . bin2hex(random_bytes(8));
+$slow = 'busy-' . bin2hex(random_bytes(8));
+$broken = 'broken-' . bin2hex(random_bytes(8));
+try {
+    check($waiting->confirm($busy)['status'] === 'ready', 'Processing upload was not confirmed.');
+    check($sleeps === [7.0, 15.0, 60.0, 15.0, 15.0], 'Confirmation did not follow Retry-After.');
+
+    $sleeps = [];
+    try {
+        $waiting->confirm($slow, ['confirmTimeout' => 10]);
+        throw new RuntimeException('Confirmation ignored its deadline.');
+    } catch (UploadProcessingException $error) {
+        check($error->assetId === $slow && $error->errorCode === 'upload_processing', 'Processing error details were lost.');
+        check($sleeps === [7.0, 3.0], 'Confirmation waited past its deadline.');
+    }
+
+    try {
+        $waiting->confirm($broken);
+        throw new RuntimeException('Confirmation ignored a real error.');
+    } catch (PortabyteException $error) {
+        check($error->errorCode === 'not_found', 'Wrong confirmation error.');
+    }
+
+    try {
+        $waiting->confirm($slow, ['confirmTimeout' => -1]);
+        throw new RuntimeException('Negative confirmTimeout was accepted.');
+    } catch (InvalidArgumentException) {
+    }
+} finally {
+    foreach ([$busy, $slow, $broken] as $id) {
+        @unlink(sys_get_temp_dir() . '/portabyte-' . $id);
+    }
+}
+
+echo "PHP upload processing test passed.\n";

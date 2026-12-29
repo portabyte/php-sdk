@@ -6,7 +6,7 @@ namespace Portabyte;
 
 use RuntimeException;
 
-final class PortabyteException extends RuntimeException
+class PortabyteException extends RuntimeException
 {
     public function __construct(
         string $message,

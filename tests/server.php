@@ -33,6 +33,31 @@ if ($path === '/v1/assets/asset-1/uploaded') {
     return;
 }
 
+if (preg_match('~^/v1/assets/(busy|broken)-[0-9a-f]+/uploaded$~', $path, $matches)) {
+    $counter = sys_get_temp_dir() . '/portabyte-' . basename(dirname($path));
+    $attempt = 1 + (int) @file_get_contents($counter);
+    file_put_contents($counter, (string) $attempt);
+    if ($matches[1] === 'broken' && $attempt === 2) {
+        http_response_code(404);
+        echo json_encode(['code' => 'not_found']);
+        return;
+    }
+    if ($attempt === 4) {
+        http_response_code(503);
+        echo json_encode(['code' => 'storage_unavailable']);
+        return;
+    }
+    if ($attempt < 6) {
+        http_response_code(202);
+        $retryAfter = [1 => '7', 2 => 'soon', 3 => '9999'][$attempt] ?? null;
+        if ($retryAfter !== null) {
+            header('Retry-After: ' . $retryAfter);
+        }
+    }
+    echo json_encode(['id' => 'asset-1', 'status' => 'ready']);
+    return;
+}
+
 if ($path === '/v1/assets/asset-1/url') {
     echo json_encode(['url' => 'https://cdn.test/asset-1', 'public' => true]);
     return;

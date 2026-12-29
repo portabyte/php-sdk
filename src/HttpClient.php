@@ -18,17 +18,35 @@ final class HttpClient
     }
 
     /** @return array<string, mixed> */
-    public function api(string $method, string $path, ?array $body = null): array
-    {
-        return $this->request(
-            $method,
-            $this->apiUrl . '/v1/' . $path,
-            $body === null ? null : $this->encode($body),
+    public function api(
+        string $method,
+        string $path,
+        ?array $body = null,
+        array $headers = [],
+    ): array {
+        return $this->apiResponse($method, $path, $body, $headers)['body'];
+    }
+
+    /** @return array{status: int, retryAfter: string|null, body: array<string, mixed>} */
+    public function apiResponse(
+        string $method,
+        string $path,
+        ?array $body = null,
+        array $headers = [],
+    ): array {
+        $requestHeaders = array_merge(
             array_filter([
                 'Authorization: Bearer ' . $this->apiKey,
                 'X-Portabyte-SDK: php/' . Portabyte::VERSION,
                 $method === 'GET' ? null : 'Content-Type: application/json',
             ]),
+            $headers,
+        );
+        return $this->request(
+            $method,
+            $this->apiUrl . '/v1/' . $path,
+            $body === null ? null : $this->encode($body),
+            $requestHeaders,
         );
     }
 
@@ -40,7 +58,7 @@ final class HttpClient
             $url,
             $body === null ? null : $this->encode($body),
             ['Content-Type: application/json'],
-        );
+        )['body'];
     }
 
     /** @param resource $stream
@@ -51,12 +69,12 @@ final class HttpClient
         if (preg_match('/[\r\n]/', $contentType)) {
             throw new PortabyteException('Invalid upload content type.', 0, 'invalid_argument');
         }
-        return $this->request('PUT', $url, null, ['Content-Type: ' . $contentType], $stream, $size);
+        return $this->request('PUT', $url, null, ['Content-Type: ' . $contentType], $stream, $size)['body'];
     }
 
     /** @param list<string> $headers
      *  @param resource|null $stream
-     *  @return array<string, mixed>
+     *  @return array{status: int, retryAfter: string|null, body: array<string, mixed>}
      */
     private function request(
         string $method,
@@ -129,7 +147,7 @@ final class HttpClient
         if (!$validJson) {
             throw new PortabyteException('Portabyte returned an invalid JSON response.', $status, 'invalid_response');
         }
-        return $decoded;
+        return ['status' => $status, 'retryAfter' => $responseHeaders['retry-after'] ?? null, 'body' => $decoded];
     }
 
     private function encode(array $body): string

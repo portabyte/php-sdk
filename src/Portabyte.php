@@ -9,6 +9,7 @@ final class Portabyte
     public const VERSION = '0.1.1';
 
     public readonly Files $files;
+    public readonly Images $images;
 
     /** The key is scoped to a project. Keep this client on a trusted server. */
     public function __construct(string $apiKey)
@@ -17,6 +18,8 @@ final class Portabyte
             throw new PortabyteException('apiKey must be a server API key starting with "pbt_sk_live_".', 0, 'invalid_argument');
         }
 
-        $this->files = new Files(new HttpClient($apiKey));
+        $http = new HttpClient($apiKey);
+        $this->files = new Files($http);
+        $this->images = new Images($http);
     }
 }

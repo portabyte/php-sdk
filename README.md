@@ -72,6 +72,48 @@ $portabyte->files->remove($assetId);
 
 Public files have stable delivery URLs. Private files receive short-lived signed URLs; request a new one when needed. Set `path` during upload to replace the current file at an application-owned path.
 
+## Images
+
+Register an approved origin before transforming its files. Public HTTPS origins use a hostname; private origins use S3-compatible configuration and read-only credentials. Arbitrary external URLs are not accepted as sources.
+
+```php
+$origin = $portabyte->images->createOrigin(
+    'https',
+    ['https' => ['host' => 'images.example.com']],
+    'public',
+    ['pathPrefix' => 'catalog'],
+);
+
+$image = $portabyte->images->imageUrl(
+    [
+        'kind' => 'origin',
+        'originId' => $origin['id'],
+        'path' => 'catalog/chair.jpg',
+    ],
+    ['width' => 800, 'format' => 'webp', 'quality' => 82],
+);
+echo $image['url'] . PHP_EOL;
+```
+
+`imageUrl()` asks Portabyte to authorize the source and returns a five-minute delivery URL. It also accepts Portabyte asset sources. Presets are immutable versions; jobs can be submitted for asynchronous processing and retried with a new idempotency key. Daily usage is available from `images->usage($from, $to)`.
+
+```php
+// $assetId comes from a Portabyte upload.
+$preset = $portabyte->images->createPreset('thumbnail', [
+    'width' => 320,
+    'height' => 320,
+    'fit' => 'cover',
+    'format' => 'webp',
+]);
+$job = $portabyte->images->createJob(
+    ['kind' => 'asset', 'assetId' => $assetId],
+    ['preset' => $preset['name'] . '@' . $preset['version']],
+    'thumbnail-' . $assetId,
+);
+```
+
+Origin credentials are write-only and are not returned by create or update responses. Keep them and the project API key on your server.
+
 Large files use multipart upload automatically. To recover from an interrupted upload, persist the session returned by `files->create()` and the state passed to the callback in `files->resume()`:
 
 ```php
@@ -85,6 +127,8 @@ $asset = $portabyte->files->resume(
 ```
 
 For uploads directly from a browser, call `files->prepareBrowserUpload()` and `files->confirm()` on your server. Send only the browser-safe session to the browser; never send the API key. See [Browser uploads](https://portabyte.dev/docs/upload-delivery/browser-uploads).
+
+Very large files can take a few minutes to process after the bytes arrive. `confirm()`, `upload()`, and `resume()` wait up to 30 minutes for this; pass `['confirmTimeout' => $seconds]` in their options to change it. If the wait runs out, they throw `UploadProcessingException`; the file is safe, so call `files->confirm($error->assetId)` again later.
 
 To abandon a multipart session, call `$portabyte->files->cancel($session, $savedState)` to abort its transfer and remove the pending asset.
 

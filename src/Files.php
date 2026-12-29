@@ -8,8 +8,26 @@ use InvalidArgumentException;
 
 final class Files
 {
-    public function __construct(private readonly HttpClient $http)
-    {
+    private const CONFIRM_TIMEOUT = 1800;
+    private const CONFIRM_DELAY = 15;
+    private const MAX_CONFIRM_DELAY = 60;
+
+    /** @var \Closure(float): void */
+    private readonly \Closure $sleep;
+
+    /** @var \Closure(): float */
+    private readonly \Closure $clock;
+
+    /** @internal Use Portabyte::$files. */
+    public function __construct(
+        private readonly HttpClient $http,
+        ?\Closure $sleep = null,
+        ?\Closure $clock = null,
+    ) {
+        $this->sleep = $sleep ?? static function (float $seconds): void {
+            usleep((int) ceil($seconds * 1_000_000));
+        };
+        $this->clock = $clock ?? static fn (): float => hrtime(true) / 1_000_000_000;
     }
 
     /**
@@ -31,7 +49,7 @@ final class Files
 
     /**
      * Upload a local file, then confirm it. Files 32 MiB or larger use multipart automatically.
-     * @param array<string, mixed> $options path, visibility, corsOrigin, name, contentType
+     * @param array<string, mixed> $options path, visibility, corsOrigin, name, contentType, confirmTimeout
      * @return array<string, mixed>
      */
     public function upload(string $filePath, array $options = []): array
@@ -39,6 +57,7 @@ final class Files
         if (!is_file($filePath) || !is_readable($filePath)) {
             throw new InvalidArgumentException('Upload file must be a readable local file.');
         }
+        $this->confirmTimeout($options);
         $size = filesize($filePath);
         if ($size === false) {
             throw new InvalidArgumentException('Could not determine upload file size.');
@@ -50,7 +69,7 @@ final class Files
         }
         $session = $this->create($name, $type, $size, $options);
         $this->transfer($session, $filePath);
-        return $this->confirm($this->requiredString($session, 'id'));
+        return $this->confirm($this->requiredString($session, 'id'), $options);
     }
 
     /**
@@ -75,10 +94,36 @@ final class Files
         return $browser;
     }
 
-    /** @return array<string, mixed> */
-    public function confirm(string $assetId): array
+    /**
+     * Confirm a completed upload. Waits while a very large upload is processed, and throws
+     * UploadProcessingException if that outlasts confirmTimeout (seconds, default 1800).
+     * @param array<string, mixed> $options confirmTimeout
+     * @return array<string, mixed>
+     */
+    public function confirm(string $assetId, array $options = []): array
     {
-        return $this->http->api('POST', 'assets/' . rawurlencode($assetId) . '/uploaded');
+        $deadline = ($this->clock)() + $this->confirmTimeout($options);
+        $processing = false;
+        while (true) {
+            $delay = self::CONFIRM_DELAY;
+            try {
+                $response = $this->http->apiResponse('POST', 'assets/' . rawurlencode($assetId) . '/uploaded');
+                if ($response['status'] !== 202) {
+                    return $response['body'];
+                }
+                $processing = true;
+                $delay = $this->confirmDelay($response['retryAfter']);
+            } catch (PortabyteException $error) {
+                if (!$processing || !$this->isTransient($error)) {
+                    throw $error;
+                }
+            }
+            $remaining = $deadline - ($this->clock)();
+            if ($remaining <= 0) {
+                throw new UploadProcessingException($assetId);
+            }
+            ($this->sleep)((float) min($delay, $remaining));
+        }
     }
 
     /** @return array<string, mixed> */
@@ -136,15 +181,22 @@ final class Files
      * @param array<string, mixed> $session
      * @param array<string, mixed> $state
      * @param callable(array<string, mixed>): void|null $onStateChange
+     * @param array<string, mixed> $options confirmTimeout
      * @return array<string, mixed>
      */
-    public function resume(array $session, string $filePath, array $state = [], ?callable $onStateChange = null): array
-    {
+    public function resume(
+        array $session,
+        string $filePath,
+        array $state = [],
+        ?callable $onStateChange = null,
+        array $options = [],
+    ): array {
+        $this->confirmTimeout($options);
         if (!is_file($filePath) || !is_readable($filePath) || filesize($filePath) !== ($session['sizeBytes'] ?? null)) {
             throw new InvalidArgumentException('The selected file does not match the upload session size.');
         }
         $this->transfer($session, $filePath, $state, $onStateChange);
-        return $this->confirm($this->requiredString($session, 'id'));
+        return $this->confirm($this->requiredString($session, 'id'), $options);
     }
 
     /**
@@ -240,6 +292,27 @@ final class Files
         }
         ksort($parts);
         $this->http->signedJson('POST', $url . '/multipart/' . rawurlencode($uploadId) . '/complete', ['parts' => array_values($parts)]);
+    }
+
+    /** @param array<string, mixed> $options */
+    private function confirmTimeout(array $options): float
+    {
+        $timeout = $options['confirmTimeout'] ?? self::CONFIRM_TIMEOUT;
+        if ((!is_int($timeout) && !is_float($timeout)) || $timeout < 0 || !is_finite((float) $timeout)) {
+            throw new InvalidArgumentException('confirmTimeout must be a nonnegative number of seconds.');
+        }
+        return (float) $timeout;
+    }
+
+    private function confirmDelay(?string $retryAfter): int
+    {
+        $seconds = $retryAfter !== null && ctype_digit($retryAfter) ? (int) $retryAfter : 0;
+        return $seconds > 0 ? min($seconds, self::MAX_CONFIRM_DELAY) : self::CONFIRM_DELAY;
+    }
+
+    private function isTransient(PortabyteException $error): bool
+    {
+        return $error->errorCode === 'network_error' || $error->status === 429 || $error->status >= 500;
     }
 
     /** @param array<string, mixed> $data */

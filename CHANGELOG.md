@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add image origin management, transformed URLs, asynchronous jobs, presets, and usage reporting.
+- Wait for very large uploads that are still processing when confirmed. `confirm()`, `upload()`, and `resume()` accept a `confirmTimeout` option and throw `UploadProcessingException` if processing outlasts it.
+
 ## 0.1.1 - 2026-10-03
 
 - Cover complete file flows in the HTTP integration test.
